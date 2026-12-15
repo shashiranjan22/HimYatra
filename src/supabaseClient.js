@@ -1,18 +1,59 @@
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-const supabaseKey =
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  import.meta.env.VITE_SUPABASE_ANON_KEY;
+function cleanEnvValue(value) {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/^['"]|['"]$/g, '');
+}
 
-if (!supabaseUrl || !supabaseKey) {
-  console.warn(
-    'Supabase credentials missing. Check .env.local for VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY (or VITE_SUPABASE_ANON_KEY).'
-  );
+const rawSupabaseUrl = cleanEnvValue(import.meta.env.VITE_SUPABASE_URL).replace(
+  /\/+$/,
+  ''
+);
+const supabaseKey = cleanEnvValue(
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  import.meta.env.VITE_SUPABASE_ANON_KEY
+);
+
+let supabaseUrl = '';
+let supabaseHost = '';
+let configError = '';
+
+if (!rawSupabaseUrl || !supabaseKey) {
+  configError =
+    'Supabase credentials missing. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.';
+  console.warn(configError);
+} else {
+  try {
+    const parsed = new URL(rawSupabaseUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('Invalid URL protocol');
+    }
+    supabaseUrl = parsed.origin;
+    supabaseHost = parsed.host;
+  } catch {
+    configError = `Invalid VITE_SUPABASE_URL format ("${rawSupabaseUrl}"). Must start with https://`;
+    console.error(configError);
+  }
 }
 
 export const supabase =
   supabaseUrl && supabaseKey ? createClient(supabaseUrl, supabaseKey) : null;
+
+function formatSupabaseError(errOrMessage) {
+  const msg =
+    typeof errOrMessage === 'string'
+      ? errOrMessage
+      : errOrMessage?.message || 'Unknown Supabase error';
+
+  if (
+    msg.toLowerCase().includes('failed to fetch') ||
+    msg.toLowerCase().includes('fetch failed') ||
+    msg.toLowerCase().includes('networkerror')
+  ) {
+    return `Could not reach Supabase host (${supabaseHost || 'unconfigured'}). Check VITE_SUPABASE_URL spelling in Vercel / .env.local and your internet connection.`;
+  }
+  return msg;
+}
 
 function mapPackageRow(row) {
   return {
@@ -73,7 +114,11 @@ function mapBookingRow(row) {
  */
 export async function fetchTourPackages() {
   if (!supabase) {
-    return { packages: null, source: 'fallback', error: 'Supabase not configured' };
+    return {
+      packages: null,
+      source: 'fallback',
+      error: configError || 'Supabase not configured',
+    };
   }
 
   try {
@@ -83,8 +128,9 @@ export async function fetchTourPackages() {
       .order('sort_order', { ascending: true });
 
     if (error) {
-      console.warn('Supabase tour_packages fetch error:', error.message);
-      return { packages: null, source: 'fallback', error: error.message };
+      const formatted = formatSupabaseError(error);
+      console.warn('Supabase tour_packages fetch error:', formatted);
+      return { packages: null, source: 'fallback', error: formatted };
     }
 
     if (!data || data.length === 0) {
@@ -97,11 +143,12 @@ export async function fetchTourPackages() {
       error: null,
     };
   } catch (err) {
-    console.warn('Supabase tour_packages network error:', err);
+    const formatted = formatSupabaseError(err);
+    console.warn('Supabase tour_packages network error:', formatted);
     return {
       packages: null,
       source: 'fallback',
-      error: err?.message || 'Network error while fetching packages',
+      error: formatted,
     };
   }
 }
@@ -111,7 +158,7 @@ export async function fetchTourPackages() {
  */
 export async function saveTourBooking(booking) {
   if (!supabase) {
-    return { savedToDb: false, error: 'Supabase not configured' };
+    return { savedToDb: false, error: configError || 'Supabase not configured' };
   }
 
   const payload = {
@@ -144,16 +191,18 @@ export async function saveTourBooking(booking) {
       .single();
 
     if (error) {
-      console.error('Supabase tour_bookings insert error:', error.message);
-      return { savedToDb: false, error: error.message };
+      const formatted = formatSupabaseError(error);
+      console.error('Supabase tour_bookings insert error:', formatted);
+      return { savedToDb: false, error: formatted };
     }
 
     return { savedToDb: true, data: mapBookingRow(data), error: null };
   } catch (err) {
-    console.error('Supabase tour_bookings network error:', err);
+    const formatted = formatSupabaseError(err);
+    console.error('Supabase tour_bookings network error:', formatted);
     return {
       savedToDb: false,
-      error: err?.message || 'Network error while saving booking',
+      error: formatted,
     };
   }
 }
@@ -165,7 +214,7 @@ export async function fetchTravelerBookings({ email, phone }) {
   const cleanEmail = email?.trim() || '';
   const cleanPhone = phone?.trim() || '';
   if (!supabase || (!cleanEmail && !cleanPhone)) {
-    return { bookings: [], error: null };
+    return { bookings: [], error: configError || null };
   }
 
   try {
@@ -189,16 +238,18 @@ export async function fetchTravelerBookings({ email, phone }) {
 
     const { data, error } = await query;
     if (error) {
-      console.warn('Supabase tour_bookings fetch error:', error.message);
-      return { bookings: [], error: error.message };
+      const formatted = formatSupabaseError(error);
+      console.warn('Supabase tour_bookings fetch error:', formatted);
+      return { bookings: [], error: formatted };
     }
 
     return { bookings: (data || []).map(mapBookingRow), error: null };
   } catch (err) {
-    console.warn('Supabase tour_bookings network error:', err);
+    const formatted = formatSupabaseError(err);
+    console.warn('Supabase tour_bookings network error:', formatted);
     return {
       bookings: [],
-      error: err?.message || 'Network error while fetching bookings',
+      error: formatted,
     };
   }
 }
@@ -207,7 +258,9 @@ export async function fetchTravelerBookings({ email, phone }) {
  * Mark a booking as Cancelled in Supabase `tour_bookings`.
  */
 export async function cancelTourBooking(bookingRef) {
-  if (!supabase) return { updated: false, error: 'Supabase not configured' };
+  if (!supabase) {
+    return { updated: false, error: configError || 'Supabase not configured' };
+  }
 
   try {
     const { error } = await supabase
@@ -216,15 +269,17 @@ export async function cancelTourBooking(bookingRef) {
       .eq('booking_ref', bookingRef);
 
     if (error) {
-      console.warn('Supabase tour_bookings cancel error:', error.message);
-      return { updated: false, error: error.message };
+      const formatted = formatSupabaseError(error);
+      console.warn('Supabase tour_bookings cancel error:', formatted);
+      return { updated: false, error: formatted };
     }
     return { updated: true, error: null };
   } catch (err) {
-    console.warn('Supabase tour_bookings cancel network error:', err);
+    const formatted = formatSupabaseError(err);
+    console.warn('Supabase tour_bookings cancel network error:', formatted);
     return {
       updated: false,
-      error: err?.message || 'Network error while cancelling booking',
+      error: formatted,
     };
   }
 }
@@ -234,7 +289,7 @@ export async function cancelTourBooking(bookingRef) {
  */
 export async function saveTripInquiry(inquiry) {
   if (!supabase) {
-    return { savedToDb: false, error: 'Supabase not configured' };
+    return { savedToDb: false, error: configError || 'Supabase not configured' };
   }
 
   const payload = {
@@ -253,16 +308,18 @@ export async function saveTripInquiry(inquiry) {
       .single();
 
     if (error) {
-      console.error('Supabase trip_inquiries insert error:', error.message);
-      return { savedToDb: false, error: error.message };
+      const formatted = formatSupabaseError(error);
+      console.error('Supabase trip_inquiries insert error:', formatted);
+      return { savedToDb: false, error: formatted };
     }
 
     return { savedToDb: true, data, error: null };
   } catch (err) {
-    console.error('Supabase trip_inquiries network error:', err);
+    const formatted = formatSupabaseError(err);
+    console.error('Supabase trip_inquiries network error:', formatted);
     return {
       savedToDb: false,
-      error: err?.message || 'Network error while submitting inquiry',
+      error: formatted,
     };
   }
 }
